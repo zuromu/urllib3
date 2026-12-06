@@ -27,6 +27,7 @@ from .response import BaseHTTPResponse
 from .util.connection import _TYPE_SOCKET_OPTIONS
 from .util.proxy import connection_requires_http_tunnel
 from .util.retry import Retry
+from .util.ssl_ import _configure_ssl_context
 from .util.timeout import Timeout
 from .util.url import Url, parse_url
 
@@ -230,6 +231,23 @@ class PoolManager(RequestMethods):
                 retries = Retry.from_int(retries)
                 connection_pool_kw = connection_pool_kw.copy()
                 connection_pool_kw["retries"] = retries
+
+        ssl_context = connection_pool_kw.get("ssl_context")
+        if ssl_context is not None:
+            connection_pool_kw = connection_pool_kw.copy()
+            _configure_ssl_context(
+                ssl_context,
+                cert_reqs=connection_pool_kw.get("cert_reqs"),
+                assert_hostname=connection_pool_kw.get("assert_hostname"),
+                assert_fingerprint=connection_pool_kw.get("assert_fingerprint"),
+                ca_certs=connection_pool_kw.pop("ca_certs", None),
+                ca_cert_dir=connection_pool_kw.pop("ca_cert_dir", None),
+                ca_cert_data=connection_pool_kw.pop("ca_cert_data", None),
+                cert_file=connection_pool_kw.pop("cert_file", None),
+                key_file=connection_pool_kw.pop("key_file", None),
+                key_password=connection_pool_kw.pop("key_password", None),
+            )
+
         self.connection_pool_kw = connection_pool_kw
 
         self.pools: RecentlyUsedContainer[PoolKey, HTTPConnectionPool]
@@ -638,6 +656,13 @@ class ProxyManager(PoolManager):
             proxy_assert_hostname,
             proxy_assert_fingerprint,
         )
+
+        if self.proxy_ssl_context is not None:
+            _configure_ssl_context(
+                self.proxy_ssl_context,
+                assert_hostname=proxy_assert_hostname,
+                assert_fingerprint=proxy_assert_fingerprint,
+            )
 
         connection_pool_kw["_proxy"] = self.proxy
         connection_pool_kw["_proxy_headers"] = self.proxy_headers

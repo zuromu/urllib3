@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import socket
+import ssl
 import typing
 from http.client import HTTPMessage, ResponseNotReady
 from unittest import mock
@@ -318,6 +319,61 @@ class TestConnection:
                 conn.connect()
 
         context.wrap_socket.return_value.close.assert_called_once_with()
+
+    def test_ssl_context_unchanged_attributes_not_mutated(self) -> None:
+        class TrackingSSLContext(ssl.SSLContext):
+            def __init__(self, protocol: int) -> None:
+                super().__init__()
+                self.verify_mode_writes = 0
+                self.check_hostname_writes = 0
+
+            @property
+            def verify_mode(self) -> ssl.VerifyMode:
+                return super().verify_mode
+
+            @verify_mode.setter
+            def verify_mode(self, value: int) -> None:
+                self.verify_mode_writes += 1
+                ssl.SSLContext.verify_mode.__set__(self, value)  # type: ignore[attr-defined]
+
+            @property
+            def check_hostname(self) -> bool:
+                return super().check_hostname
+
+            @check_hostname.setter
+            def check_hostname(self, value: bool) -> None:
+                self.check_hostname_writes += 1
+                ssl.SSLContext.check_hostname.__set__(self, value)  # type: ignore[attr-defined]
+
+        context = TrackingSSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.verify_mode_writes = 0
+        context.check_hostname_writes = 0
+
+        conn = HTTPSConnection("google.com", port=443, ssl_context=context)
+        with (
+            mock.patch.object(conn, "_new_conn"),
+            mock.patch.object(context, "wrap_socket", return_value=mock.Mock()),
+        ):
+            conn.connect()
+
+        assert context.verify_mode_writes == 0
+        assert context.check_hostname_writes == 0
+
+        context.check_hostname = False
+        context.verify_mode_writes = 0
+        context.check_hostname_writes = 0
+
+        conn2 = HTTPSConnection(
+            "google.com", port=443, ssl_context=context, assert_hostname=False
+        )
+        with (
+            mock.patch.object(conn2, "_new_conn"),
+            mock.patch.object(context, "wrap_socket", return_value=mock.Mock()),
+        ):
+            conn2.connect()
+
+        assert context.verify_mode_writes == 0
+        assert context.check_hostname_writes == 0
 
     @pytest.mark.parametrize(
         "accept_encoding",

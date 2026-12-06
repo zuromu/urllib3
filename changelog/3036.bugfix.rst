@@ -1,0 +1,1 @@
+Fixed a thread-safety issue when reusing a custom ``ssl_context`` with ``PoolManager``, ``ProxyManager``, or ``HTTPSConnectionPool`` by configuring certificates, verification settings, and ALPN protocols once on pool creation instead of mutating the shared ``SSLContext`` on every connection.

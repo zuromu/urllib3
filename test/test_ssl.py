@@ -271,3 +271,43 @@ class TestSSL:
     ) -> None:
         with pytest.raises(SSLError):
             ssl_.assert_fingerprint(b"certificate", fingerprint)
+
+    def test_ssl_wrap_socket_sets_alpn_once_per_context(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        context = mock.create_autospec(ssl_.SSLContext)
+        sock = mock.Mock()
+
+        ssl_.ssl_wrap_socket(sock, ssl_context=context)
+        ssl_.ssl_wrap_socket(sock, ssl_context=context)
+        assert context.set_alpn_protocols.call_count == 1
+        context.set_alpn_protocols.assert_called_with(["http/1.1"])
+
+        monkeypatch.setattr(ssl_, "ALPN_PROTOCOLS", ["h2"])
+        ssl_.ssl_wrap_socket(sock, ssl_context=context)
+        ssl_.ssl_wrap_socket(sock, ssl_context=context)
+        assert context.set_alpn_protocols.call_count == 2
+        context.set_alpn_protocols.assert_called_with(["h2"])
+
+    def test_ssl_wrap_socket_non_weakrefable_context(self) -> None:
+        class SlottedContext:
+            __slots__ = ("alpn_calls",)
+
+            def __init__(self) -> None:
+                self.alpn_calls: list[list[str]] = []
+
+            def set_alpn_protocols(self, protocols: list[str]) -> None:
+                self.alpn_calls.append(list(protocols))
+
+            def wrap_socket(
+                self, sock: typing.Any, server_hostname: str | None = None
+            ) -> typing.Any:
+                return sock
+
+        context = SlottedContext()
+        sock = mock.Mock()
+        result = ssl_.ssl_wrap_socket(
+            sock, ssl_context=typing.cast(ssl.SSLContext, context)
+        )
+        assert result is sock
+        assert context.alpn_calls == [ssl_.ALPN_PROTOCOLS]

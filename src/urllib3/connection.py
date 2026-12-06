@@ -1065,7 +1065,9 @@ def _ssl_wrap_socket_and_match_hostname(
     else:
         context = ssl_context
 
-    context.verify_mode = resolve_cert_reqs(cert_reqs)
+    resolved_cert_reqs = resolve_cert_reqs(cert_reqs)
+    if context.verify_mode != resolved_cert_reqs:
+        context.verify_mode = resolved_cert_reqs
 
     # In some cases, we want to verify hostnames ourselves
     if (
@@ -1079,7 +1081,8 @@ def _ssl_wrap_socket_and_match_hostname(
         or ssl_.IS_PYOPENSSL
         or not ssl_.HAS_NEVER_CHECK_COMMON_NAME
     ):
-        context.check_hostname = False
+        if context.check_hostname:
+            context.check_hostname = False
 
     # Try to load OS default certs if none are given. We need to do the hasattr() check
     # for custom pyOpenSSL SSLContext objects because they don't support

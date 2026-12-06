@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import gc
 import socket
+import ssl
+from pathlib import Path
 from test import resolvesLocalhostFQDN
 from unittest import mock
 from unittest.mock import MagicMock, patch
@@ -15,6 +17,7 @@ from urllib3.poolmanager import (
     _DEFAULT_BLOCKSIZE,
     PoolKey,
     PoolManager,
+    ProxyManager,
     key_fn_by_scheme,
 )
 from urllib3.util import retry, timeout
@@ -540,3 +543,96 @@ class TestPoolManager:
 
         # Connection should be closed, because reference to pool_1 is gone.
         assert conn_queue.qsize() == 0
+
+    def test_custom_ssl_context_configured_once_in_poolmanager(self) -> None:
+        ctx = mock.create_autospec(ssl.SSLContext)
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.check_hostname = True
+
+        with PoolManager(
+            ssl_context=ctx,
+            ca_certs="/tmp/ca.pem",
+            ca_cert_dir="/tmp/cas",
+            ca_cert_data="PEMDATA",
+            cert_file="/tmp/client.crt",
+            key_file="/tmp/client.key",
+            key_password="secret",
+            cert_reqs="CERT_REQUIRED",
+            assert_hostname=False,
+        ) as manager:
+            ctx.load_verify_locations.assert_called_once_with(
+                "/tmp/ca.pem", "/tmp/cas", "PEMDATA"
+            )
+            ctx.load_cert_chain.assert_called_once_with(
+                "/tmp/client.crt", "/tmp/client.key", "secret"
+            )
+            ctx.set_alpn_protocols.assert_called_once()
+            assert ctx.check_hostname is False
+
+            for key in (
+                "ca_certs",
+                "ca_cert_dir",
+                "ca_cert_data",
+                "cert_file",
+                "key_file",
+                "key_password",
+            ):
+                assert key not in manager.connection_pool_kw
+            assert manager.connection_pool_kw["ssl_context"] is ctx
+
+            pool1 = manager.connection_from_url("https://example.com/")
+            pool2 = manager.connection_from_url("https://other.example.com/")
+            assert isinstance(pool1, HTTPSConnectionPool)
+            assert isinstance(pool2, HTTPSConnectionPool)
+            assert pool1.ca_certs is None
+            assert pool1.cert_file is None
+            assert pool1.key_file is None
+
+            assert ctx.load_verify_locations.call_count == 1
+            assert ctx.load_cert_chain.call_count == 1
+            assert ctx.set_alpn_protocols.call_count == 1
+
+    def test_custom_ssl_context_configured_once_in_connectionpool(
+        self, tmp_path: Path
+    ) -> None:
+        ctx = mock.create_autospec(ssl.SSLContext)
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.check_hostname = True
+        key_file = tmp_path / "client.key"
+        key_file.write_text("-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n")
+
+        with HTTPSConnectionPool(
+            "example.com",
+            443,
+            ssl_context=ctx,
+            ca_certs="/tmp/ca.pem",
+            ca_cert_data="PEMDATA",
+            cert_file="/tmp/client.crt",
+            key_file=str(key_file),
+        ) as pool:
+            ctx.load_verify_locations.assert_called_once_with(
+                "/tmp/ca.pem", None, "PEMDATA"
+            )
+            ctx.load_cert_chain.assert_called_once_with(
+                "/tmp/client.crt", str(key_file)
+            )
+            ctx.set_alpn_protocols.assert_called_once()
+            assert pool.ca_certs is None
+            assert pool.ca_cert_dir is None
+            assert pool.cert_file is None
+            assert pool.key_file is None
+            assert pool.key_password is None
+            assert "ca_cert_data" not in pool.conn_kw
+
+    def test_proxymanager_configures_proxy_ssl_context_once(self) -> None:
+        proxy_ctx = mock.create_autospec(ssl.SSLContext)
+        proxy_ctx.verify_mode = ssl.CERT_REQUIRED
+        proxy_ctx.check_hostname = True
+
+        with ProxyManager(
+            "https://proxy.example.com:8443",
+            proxy_ssl_context=proxy_ctx,
+            proxy_assert_hostname=False,
+        ):
+            assert proxy_ctx.check_hostname is False
+            proxy_ctx.set_alpn_protocols.assert_called_once()

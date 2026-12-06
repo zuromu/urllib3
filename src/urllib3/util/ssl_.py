@@ -5,8 +5,10 @@ import hmac
 import os
 import socket
 import sys
+import threading
 import typing
 import warnings
+import weakref
 from binascii import Error as BinasciiError
 from binascii import unhexlify
 
@@ -18,6 +20,11 @@ SSLTransport = None
 HAS_NEVER_CHECK_COMMON_NAME = False
 IS_PYOPENSSL = False
 ALPN_PROTOCOLS = ["http/1.1"]
+
+_alpn_lock = threading.Lock()
+_configured_alpn_contexts: weakref.WeakKeyDictionary[
+    ssl.SSLContext, tuple[str, ...]
+] = weakref.WeakKeyDictionary()
 
 _TYPE_VERSION_INFO = tuple[int, int, int, str, int]
 
@@ -410,13 +417,53 @@ def ssl_wrap_socket(
         # We should consider deprecating and removing this code.
         context = create_urllib3_context(ssl_version, cert_reqs, ciphers=ciphers)
 
+    _load_ssl_context_certs(
+        context,
+        ca_certs=ca_certs,
+        ca_cert_dir=ca_cert_dir,
+        ca_cert_data=ca_cert_data,
+        certfile=certfile,
+        keyfile=keyfile,
+        key_password=key_password,
+        load_default_certs=ssl_context is None,
+    )
+
+    _set_alpn_protocols(context)
+
+    ssl_sock = _ssl_wrap_socket_impl(sock, context, tls_in_tls, server_hostname)
+    return ssl_sock
+
+
+def _set_alpn_protocols(context: ssl.SSLContext) -> None:
+    protocols = tuple(ALPN_PROTOCOLS)
+    with _alpn_lock:
+        try:
+            if _configured_alpn_contexts.get(context) == protocols:
+                return
+            context.set_alpn_protocols(ALPN_PROTOCOLS)
+            _configured_alpn_contexts[context] = protocols
+        except TypeError:
+            context.set_alpn_protocols(ALPN_PROTOCOLS)
+
+
+def _load_ssl_context_certs(
+    context: ssl.SSLContext,
+    *,
+    ca_certs: str | None = None,
+    ca_cert_dir: str | None = None,
+    ca_cert_data: None | str | bytes = None,
+    certfile: str | None = None,
+    keyfile: str | None = None,
+    key_password: str | None = None,
+    load_default_certs: bool = False,
+) -> None:
     if ca_certs or ca_cert_dir or ca_cert_data:
         try:
             context.load_verify_locations(ca_certs, ca_cert_dir, ca_cert_data)
         except OSError as e:
             raise SSLError(e) from e
 
-    elif ssl_context is None and hasattr(context, "load_default_certs"):
+    elif load_default_certs and hasattr(context, "load_default_certs"):
         # try to load OS default certs; works well on Windows.
         context.load_default_certs()
 
@@ -432,10 +479,46 @@ def ssl_wrap_socket(
         else:
             context.load_cert_chain(certfile, keyfile, key_password)
 
-    context.set_alpn_protocols(ALPN_PROTOCOLS)
 
-    ssl_sock = _ssl_wrap_socket_impl(sock, context, tls_in_tls, server_hostname)
-    return ssl_sock
+def _configure_ssl_context(
+    context: ssl.SSLContext,
+    *,
+    cert_reqs: None | str | int = None,
+    assert_hostname: None | str | typing.Literal[False] = None,
+    assert_fingerprint: str | None = None,
+    ca_certs: str | None = None,
+    ca_cert_dir: str | None = None,
+    ca_cert_data: None | str | bytes = None,
+    cert_file: str | None = None,
+    key_file: str | None = None,
+    key_password: str | None = None,
+) -> None:
+    """Configure a caller-provided SSLContext once before connections share it."""
+    if (
+        assert_fingerprint
+        or assert_hostname
+        or assert_hostname is False
+        or IS_PYOPENSSL
+        or not HAS_NEVER_CHECK_COMMON_NAME
+    ):
+        if context.check_hostname:
+            context.check_hostname = False
+
+    if cert_reqs is not None:
+        resolved_cert_reqs = resolve_cert_reqs(cert_reqs)
+        if context.verify_mode != resolved_cert_reqs:
+            context.verify_mode = resolved_cert_reqs
+
+    _load_ssl_context_certs(
+        context,
+        ca_certs=ca_certs and os.path.expanduser(ca_certs),
+        ca_cert_dir=ca_cert_dir and os.path.expanduser(ca_cert_dir),
+        ca_cert_data=ca_cert_data,
+        certfile=cert_file,
+        keyfile=key_file,
+        key_password=key_password,
+    )
+    _set_alpn_protocols(context)
 
 
 def is_ipaddress(hostname: str | bytes) -> bool:

@@ -44,6 +44,7 @@ from .util.connection import is_connection_dropped
 from .util.proxy import connection_requires_http_tunnel
 from .util.request import _TYPE_BODY_POSITION, set_file_position
 from .util.retry import Retry
+from .util.ssl_ import _configure_ssl_context
 from .util.ssl_match_hostname import CertificateError
 from .util.timeout import _DEFAULT_TIMEOUT, _TYPE_DEFAULT, Timeout
 from .util.url import Url, _encode_target
@@ -1034,6 +1035,27 @@ class HTTPSConnectionPool(HTTPConnectionPool):
             _proxy_headers,
             **conn_kw,
         )
+
+        ssl_context = self.conn_kw.get("ssl_context")
+        if ssl_context is not None:
+            ca_cert_data = self.conn_kw.pop("ca_cert_data", None)
+            _configure_ssl_context(
+                ssl_context,
+                cert_reqs=cert_reqs,
+                assert_hostname=assert_hostname,
+                assert_fingerprint=assert_fingerprint,
+                ca_certs=ca_certs,
+                ca_cert_dir=ca_cert_dir,
+                ca_cert_data=ca_cert_data,
+                cert_file=cert_file,
+                key_file=key_file,
+                key_password=key_password,
+            )
+            key_file = None
+            cert_file = None
+            key_password = None
+            ca_certs = None
+            ca_cert_dir = None
 
         self.key_file = key_file
         self.cert_file = cert_file

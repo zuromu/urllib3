@@ -37,7 +37,7 @@ from dummyserver.socketserver import (
     encrypt_key_pem,
 )
 from dummyserver.testcase import HTTPSHypercornDummyServerTestCase
-from urllib3 import HTTPSConnectionPool
+from urllib3 import HTTPSConnectionPool, PoolManager
 from urllib3.connection import RECENT_DATE, HTTPSConnection, VerifiedHTTPSConnection
 from urllib3.exceptions import (
     ConnectTimeoutError,
@@ -277,6 +277,171 @@ class BaseTestHTTPS(HTTPSHypercornDummyServerTestCase):
                 r = https_pool.request("GET", "/")
                 assert r.status == 200
                 assert not warn.called, warn.call_args_list
+
+    def test_poolmanager_custom_ssl_context_thread_safe(self) -> None:
+        class TrackingSSLContext(ssl.SSLContext):
+            def __init__(self, protocol: int) -> None:
+                super().__init__()
+                self.lock = threading.Lock()
+                self.counts: dict[str, int] = {
+                    "load_verify_locations": 0,
+                    "load_cert_chain": 0,
+                    "set_alpn_protocols": 0,
+                    "verify_mode": 0,
+                    "check_hostname": 0,
+                }
+
+            def reset_counts(self) -> None:
+                with self.lock:
+                    for key in self.counts:
+                        self.counts[key] = 0
+
+            def load_verify_locations(
+                self, *args: typing.Any, **kwargs: typing.Any
+            ) -> None:
+                with self.lock:
+                    self.counts["load_verify_locations"] += 1
+                super().load_verify_locations(*args, **kwargs)
+
+            def load_cert_chain(self, *args: typing.Any, **kwargs: typing.Any) -> None:
+                with self.lock:
+                    self.counts["load_cert_chain"] += 1
+                super().load_cert_chain(*args, **kwargs)
+
+            def set_alpn_protocols(self, alpn_protocols: typing.Iterable[str]) -> None:
+                with self.lock:
+                    self.counts["set_alpn_protocols"] += 1
+                super().set_alpn_protocols(alpn_protocols)
+
+            @property
+            def verify_mode(self) -> ssl.VerifyMode:
+                return super().verify_mode
+
+            @verify_mode.setter
+            def verify_mode(self, value: int) -> None:
+                with self.lock:
+                    self.counts["verify_mode"] += 1
+                ssl.SSLContext.verify_mode.__set__(self, value)  # type: ignore[attr-defined]
+
+            @property
+            def check_hostname(self) -> bool:
+                return super().check_hostname
+
+            @check_hostname.setter
+            def check_hostname(self, value: bool) -> None:
+                with self.lock:
+                    self.counts["check_hostname"] += 1
+                ssl.SSLContext.check_hostname.__set__(self, value)  # type: ignore[attr-defined]
+
+        ctx = TrackingSSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version = self.tls_version()
+        ctx.reset_counts()
+
+        with PoolManager(
+            maxsize=5,
+            ssl_context=ctx,
+            ca_certs=DEFAULT_CA,
+            cert_file=os.path.join(self.certs_dir, CLIENT_INTERMEDIATE_PEM),
+            key_file=os.path.join(self.certs_dir, CLIENT_INTERMEDIATE_KEY),
+        ) as pool:
+            assert ctx.counts["load_verify_locations"] == 1
+            assert ctx.counts["load_cert_chain"] == 1
+            assert ctx.counts["set_alpn_protocols"] == 1
+            ctx.reset_counts()
+
+            def make_requests() -> list[str]:
+                subjects: list[str] = []
+                for _ in range(4):
+                    r = pool.request(
+                        "GET",
+                        f"https://{self.host}:{self.port}/certificate",
+                        headers={"Connection": "close"},
+                    )
+                    assert r.status == 200
+                    subjects.append(r.json()["organizationalUnitName"])
+                return subjects
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+                futures = [executor.submit(make_requests) for _ in range(5)]
+                all_subjects = [subj for f in futures for subj in f.result(timeout=30)]
+
+            assert len(all_subjects) == 20
+            assert all(s.startswith("Testing cert") for s in all_subjects)
+            assert ctx.counts == {
+                "load_verify_locations": 0,
+                "load_cert_chain": 0,
+                "set_alpn_protocols": 0,
+                "verify_mode": 0,
+                "check_hostname": 0,
+            }
+
+    def test_connectionpool_custom_ssl_context_thread_safe(self) -> None:
+        ctx = util.ssl_.create_urllib3_context(
+            cert_reqs=ssl.CERT_REQUIRED, ssl_minimum_version=self.tls_version()
+        )
+        with (
+            mock.patch.object(
+                ctx, "load_verify_locations", wraps=ctx.load_verify_locations
+            ) as mock_load_verify,
+            mock.patch.object(
+                ctx, "load_cert_chain", wraps=ctx.load_cert_chain
+            ) as mock_load_cert,
+            mock.patch.object(
+                ctx, "set_alpn_protocols", wraps=ctx.set_alpn_protocols
+            ) as mock_set_alpn,
+        ):
+            with HTTPSConnectionPool(
+                self.host,
+                self.port,
+                maxsize=5,
+                ssl_context=ctx,
+                ca_certs=DEFAULT_CA,
+                cert_file=os.path.join(self.certs_dir, CLIENT_INTERMEDIATE_PEM),
+                key_file=os.path.join(self.certs_dir, CLIENT_INTERMEDIATE_KEY),
+            ) as pool:
+                assert mock_load_verify.call_count == 1
+                assert mock_load_cert.call_count == 1
+                assert mock_set_alpn.call_count == 1
+
+                def make_requests() -> None:
+                    for _ in range(4):
+                        r = pool.request(
+                            "GET",
+                            "/certificate",
+                            headers={"Connection": "close"},
+                        )
+                        assert r.status == 200
+                        assert r.json()["organizationalUnitName"].startswith(
+                            "Testing cert"
+                        )
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+                    futures = [executor.submit(make_requests) for _ in range(5)]
+                    for f in futures:
+                        f.result(timeout=30)
+
+                assert mock_load_verify.call_count == 1
+                assert mock_load_cert.call_count == 1
+                assert mock_set_alpn.call_count == 1
+
+    def test_poolmanager_custom_ssl_context_cert_none_assert_hostname_false(
+        self,
+    ) -> None:
+        ctx = util.ssl_.create_urllib3_context(ssl_minimum_version=self.tls_version())
+        if not util.ssl_.IS_PYOPENSSL:
+            assert ctx.check_hostname is True
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+
+        with PoolManager(
+            ssl_context=ctx,
+            cert_reqs=ssl.CERT_NONE,
+            assert_hostname=False,
+        ) as pool:
+            assert ctx.check_hostname is False
+            assert int(ctx.verify_mode) == ssl.CERT_NONE
+            with pytest.warns(InsecureRequestWarning):
+                r = pool.request("GET", f"https://{self.host}:{self.port}/")
+                assert r.status == 200
 
     def test_ca_dir_verified(self, tmp_path: Path) -> None:
         # OpenSSL looks up certificates by the hash for their name, see c_rehash

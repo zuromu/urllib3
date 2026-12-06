@@ -1,0 +1,1 @@
+Fixed HTTPS connections ignoring ``check_hostname = False`` on user-provided ``ssl.SSLContext`` instances when ``assert_hostname`` is not specified.

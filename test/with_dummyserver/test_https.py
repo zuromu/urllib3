@@ -1327,6 +1327,49 @@ class TestHTTPS_Hostname:
         ) as https_pool:
             https_pool.request("GET", "/")
 
+    def test_ssl_context_check_hostname_false_invalid_san(
+        self, no_localhost_san_server: ServerConfig
+    ) -> None:
+        """Ensure a user-provided SSLContext with check_hostname=False skips hostname checks."""
+        ctx = ssl.create_default_context(cafile=no_localhost_san_server.ca_certs)
+        ctx.check_hostname = False
+        with HTTPSConnectionPool(
+            no_localhost_san_server.host,
+            no_localhost_san_server.port,
+            ssl_context=ctx,
+        ) as https_pool:
+            r = https_pool.request("GET", "/", retries=False)
+            assert r.status == 200
+
+    def test_ssl_context_check_hostname_false_still_verifies_ca(
+        self, no_localhost_san_server: ServerConfig
+    ) -> None:
+        """Ensure certificate chain verification still applies when check_hostname=False."""
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        with HTTPSConnectionPool(
+            no_localhost_san_server.host,
+            no_localhost_san_server.port,
+            ssl_context=ctx,
+        ) as https_pool:
+            with pytest.raises(SSLError):
+                https_pool.request("GET", "/", retries=False)
+
+    def test_ssl_context_check_hostname_false_explicit_assert_hostname(
+        self, no_localhost_san_server: ServerConfig
+    ) -> None:
+        """Ensure an explicit assert_hostname overrides SSLContext.check_hostname=False."""
+        ctx = ssl.create_default_context(cafile=no_localhost_san_server.ca_certs)
+        ctx.check_hostname = False
+        with HTTPSConnectionPool(
+            no_localhost_san_server.host,
+            no_localhost_san_server.port,
+            ssl_context=ctx,
+            assert_hostname="localhost",
+        ) as https_pool:
+            with pytest.raises(SSLError):
+                https_pool.request("GET", "/", retries=False)
+
 
 class TestHTTPS_IPV4SAN:
     def test_can_validate_ip_san(self, ipv4_san_server: ServerConfig) -> None:

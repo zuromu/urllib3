@@ -1,9 +1,17 @@
 from __future__ import annotations
 
 import os
+import typing
 from unittest import mock
 
 import pytest
+
+from urllib3 import HTTPSConnectionPool
+from urllib3.exceptions import SSLError
+from urllib3.util import ssl_
+
+if typing.TYPE_CHECKING:
+    from test.conftest import ServerConfig
 
 try:
     from cryptography import x509
@@ -98,3 +106,21 @@ class TestPyOpenSSLHelpers:
 
         assert mock_warning.call_count == 1
         assert isinstance(mock_warning.call_args[0][1], x509.DuplicateExtension)
+
+    def test_user_ssl_context_still_verifies_hostname(
+        self, no_localhost_san_server: ServerConfig
+    ) -> None:
+        """
+        PyOpenSSLContext sets check_hostname=False because urllib3 handles
+        hostname verification; ensure user-provided contexts still check hostnames.
+        """
+        ctx = ssl_.create_urllib3_context()
+        ctx.load_verify_locations(cafile=no_localhost_san_server.ca_certs)
+        assert ctx.check_hostname is False
+        with HTTPSConnectionPool(
+            no_localhost_san_server.host,
+            no_localhost_san_server.port,
+            ssl_context=ctx,
+        ) as https_pool:
+            with pytest.raises(SSLError):
+                https_pool.request("GET", "/", retries=False)

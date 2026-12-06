@@ -1067,6 +1067,18 @@ def _ssl_wrap_socket_and_match_hostname(
 
     context.verify_mode = resolve_cert_reqs(cert_reqs)
 
+    # If the user supplied their own SSLContext with check_hostname=False and did
+    # not pass an explicit assert_hostname, honor that instead of falling back to
+    # urllib3's own hostname verification. pyOpenSSL always leaves check_hostname
+    # as False because it relies on urllib3 to verify hostnames.
+    if (
+        not default_ssl_context
+        and not ssl_.IS_PYOPENSSL
+        and assert_hostname is None
+        and context.check_hostname is False
+    ):
+        assert_hostname = False
+
     # In some cases, we want to verify hostnames ourselves
     if (
         # `ssl` can't verify fingerprints or alternate hostnames

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import socket
+import ssl
 import typing
 from http.client import HTTPMessage, ResponseNotReady
 from unittest import mock
@@ -313,6 +314,71 @@ class TestConnection:
         conn = HTTPSConnection(
             "google.com", port=443, assert_hostname="example.com", ssl_context=context
         )
+        with mock.patch.object(conn, "_new_conn"):
+            with pytest.raises(ImplementationCertificateError):
+                conn.connect()
+
+        context.wrap_socket.return_value.close.assert_called_once_with()
+
+    def test_ssl_context_check_hostname_false_skips_match_hostname(self) -> None:
+        context = mock.create_autospec(ssl_.SSLContext)
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.check_hostname = False
+        context.wrap_socket.return_value.getpeercert.return_value = {
+            "subjectAltName": (("DNS", "example.com"),)
+        }
+        conn = HTTPSConnection("google.com", port=443, ssl_context=context)
+        with mock.patch.object(conn, "_new_conn"):
+            conn.connect()
+
+        assert conn.is_verified is True
+
+    def test_ssl_context_check_hostname_false_with_explicit_assert_hostname(
+        self,
+    ) -> None:
+        context = mock.create_autospec(ssl_.SSLContext)
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.check_hostname = False
+        context.wrap_socket.return_value.getpeercert.return_value = {
+            "subjectAltName": (("DNS", "google.com"),)
+        }
+        conn = HTTPSConnection(
+            "google.com", port=443, assert_hostname="example.com", ssl_context=context
+        )
+        with mock.patch.object(conn, "_new_conn"):
+            with pytest.raises(ImplementationCertificateError):
+                conn.connect()
+
+        context.wrap_socket.return_value.close.assert_called_once_with()
+
+    def test_ssl_context_check_hostname_false_with_assert_fingerprint(self) -> None:
+        context = mock.create_autospec(ssl_.SSLContext)
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.check_hostname = False
+        context.wrap_socket.return_value.getpeercert.return_value = b"fake cert"
+        conn = HTTPSConnection(
+            "google.com",
+            port=443,
+            assert_fingerprint="AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA",
+            ssl_context=context,
+        )
+        with mock.patch.object(conn, "_new_conn"):
+            with pytest.raises(SSLError):
+                conn.connect()
+
+        context.wrap_socket.return_value.close.assert_called_once_with()
+
+    def test_ssl_context_check_hostname_false_with_pyopenssl(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        context = mock.create_autospec(ssl_.SSLContext)
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.check_hostname = False
+        context.wrap_socket.return_value.getpeercert.return_value = {
+            "subjectAltName": (("DNS", "example.com"),)
+        }
+        monkeypatch.setattr(ssl_, "IS_PYOPENSSL", True)
+        conn = HTTPSConnection("google.com", port=443, ssl_context=context)
         with mock.patch.object(conn, "_new_conn"):
             with pytest.raises(ImplementationCertificateError):
                 conn.connect()

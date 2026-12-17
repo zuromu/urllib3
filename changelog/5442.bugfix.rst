@@ -1,0 +1,1 @@
+Fixed ``Timeout`` accepting ``NaN`` and infinite values. It now raises ``ValueError`` for timeouts that are not finite numbers.

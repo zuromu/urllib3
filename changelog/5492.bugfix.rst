@@ -1,0 +1,1 @@
+Fixed decoding of responses whose chained ``Content-Encoding`` includes ``identity`` or an empty entry, and made sure every decoder in the chain is flushed at the end of the response.

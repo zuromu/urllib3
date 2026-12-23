@@ -349,10 +349,16 @@ class MultiDecoder(ContentDecoder):
                 "Too many content encodings in the chain: "
                 f"{len(encodings)} > {self.max_decode_links}"
             )
+        # "identity" and empty entries leave the data unchanged. They must
+        # not reach _get_decoder(), which would treat them as deflate.
+        encodings = [e for e in encodings if e and e != "identity"]
         self._decoders = [_get_decoder(e) for e in encodings]
 
     def flush(self) -> bytes:
-        return self._decoders[0].flush()
+        data = b""
+        for decoder in reversed(self._decoders):
+            data = decoder.decompress(data) + decoder.flush()
+        return data
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
         if max_length <= 0:

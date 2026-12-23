@@ -1064,6 +1064,30 @@ class TestResponse:
 
         assert r.data == b"foo"
 
+    @pytest.mark.parametrize(
+        "content_encoding",
+        ("gzip, identity", "identity, gzip", "gzip,", "gzip, identity,"),
+    )
+    def test_multi_decoding_ignores_identity(self, content_encoding: str) -> None:
+        # "identity" and empty entries do not transform the data and must
+        # not be decoded as deflate.
+        data = gzip.compress(b"foo")
+
+        fp = BytesIO(data)
+        r = HTTPResponse(fp, headers={"content-encoding": content_encoding})
+
+        assert r.data == b"foo"
+
+    @onlyZstd()
+    def test_multi_decoding_flushes_every_decoder(self) -> None:
+        # The outermost decoder comes last in the chain: flush() has to
+        # reach it too, or an incomplete zstd frame goes unnoticed.
+        data = zstd_compress(zlib.compress(b"foo"))[:-1]
+
+        fp = BytesIO(data)
+        with pytest.raises(DecodeError, match="Zstandard data is incomplete"):
+            HTTPResponse(fp, headers={"content-encoding": "deflate, zstd"})
+
     def test_read_multi_decoding_deflate_deflate(self) -> None:
         msg = b"foobarbaz" * 42
         data = zlib.compress(zlib.compress(msg))

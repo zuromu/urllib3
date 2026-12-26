@@ -1,0 +1,1 @@
+Preserved ``HostChangedError.retries`` when the exception was pickled or copied.
